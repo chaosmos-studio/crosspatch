@@ -21,7 +21,7 @@ from crosspatch.agreement import load_agreement
 from crosspatch.errors import CrossError
 from crosspatch.project import Project, find_project
 from crosspatch.registry import Member, go_ahead_from, load_members, threads_of
-from crosspatch.wake import Notice, claude_hook_lock
+from crosspatch.wake import claude_hook_lock, notice_for
 
 WAKE_EXIT = 2
 HOOK_TIMEOUT = 86400
@@ -60,10 +60,13 @@ def _context(data: dict[str, Any]) -> tuple[Project, Member] | None:
 
 def _new_for(project: Project, member: Member) -> list[tuple[str, messages.Message]]:
     found = []
+    agreement = load_agreement(project)
     for thread in threads_of(project, member.name):
         listed = messages.list_messages(project, thread.name)
-        for message in messages.unannounced(project, listed, thread, member.name):
+        gone = messages.withdrawn(listed, agreement)
+        for message in messages.unannounced(project, listed, thread, member.name, gone):
             found.append((thread.name, message))
+    found.sort(key=lambda item: not item[1].urgent)
     return found
 
 
@@ -87,7 +90,7 @@ def run_wake_hook(stdin: TextIO, stderr: TextIO, max_seconds: float = HOOK_TIMEO
                         adapter="claude-hook", state="delivered", detail="the hook woke the session with the notice",
                     )
                     carried = go_ahead_from(project, agreement, message.sender, message.kind)
-                    notice = Notice(project, thread, message.id, message.sender, message.kind, member.name, carried)
+                    notice = notice_for(project, message, member.name, carried)
                     print(notice.text(), file=stderr)
                 stderr.flush()
                 return WAKE_EXIT

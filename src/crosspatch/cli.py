@@ -80,8 +80,9 @@ def _print_messages(project: Project, thread: registry.Thread, found: list[messa
         carried = next((h for m in found if (h := registry.go_ahead_from(project, agreement, m.sender, m.kind))), "")
         out(messages.delegation_notice(carried, agreement.delegated_since) if carried else messages.AGENT_NOTICE)
         out()
+    gone = messages.withdrawn(messages.list_messages(project, thread.name), agreement)
     for message in found:
-        out(messages.format_message(project, thread, message))
+        out(messages.format_message(project, thread, message, gone))
 
 
 def _wake_all(project: Project, agreement: Agreement, message: messages.Message, reached: list[str]) -> None:
@@ -91,7 +92,7 @@ def _wake_all(project: Project, agreement: Agreement, message: messages.Message,
         except CrossError:
             continue
         carried = registry.go_ahead_from(project, agreement, message.sender, message.kind)
-        notice = wake.Notice(project, message.thread, message.id, message.sender, message.kind, name, carried)
+        notice = wake.notice_for(project, message, name, carried)
         result = wake.wake_member(project, member, notice)
         events.record(
             project, message.thread, message.id, "wake", name,
@@ -358,7 +359,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                 out(f"  {name}: no longer a member")
                 continue
             check = wake.get_adapter(member.wake.adapter).check(project, member)
-            new = len(messages.unseen(project, listed, thread, name))
+            new = len(messages.unseen(project, listed, thread, name, messages.withdrawn(listed, agreement)))
             owes = len(messages.owed(project, listed, thread, name, agreement))
             out(f"  {name} ({thread.role_of(name)}, {member.platform}): {new} unread, owes {owes} replies")
             out(f"    wake {member.wake}: {'ok' if check.ok else 'not ready'}, {check.detail}")
@@ -382,8 +383,10 @@ def _post(args: argparse.Namespace, reply_to: str | None = None) -> tuple[Projec
     message, reached = messages.send(
         project, agreement, args.thread, sender, kind, _body(args),
         to=args.to, reply_to=reply_to or getattr(args, "reply_to", None), attach=args.attach or [],
+        urgent=args.urgent, supersedes=getattr(args, "supersedes", None) or [],
     )
-    out(f"Posted {message.id} ({message.kind}) to {message.to} in {message.thread}.")
+    notes = (" urgent" if message.urgent else "") + (f", superseding {' and '.join(message.supersedes)}" if message.supersedes else "")
+    out(f"Posted {message.id} ({message.kind}{notes}) to {message.to} in {message.thread}.")
     events.record(project, message.thread, message.id, "posted", sender)
     if reply_to:
         events.record(project, message.thread, reply_to, "read", sender, detail=f"answered with {message.id}")
@@ -442,13 +445,18 @@ def cmd_wait(args: argparse.Namespace) -> int:
     return _await_reply(project, agreement, args.thread, messages.normalize_id(args.id), member, _wait_seconds(args))
 
 
-def _new_messages(project: Project, member: str, thread_name: str | None) -> list[tuple[registry.Thread, list[messages.Message]]]:
+def _new_messages(
+    project: Project, agreement: Agreement, member: str, thread_name: str | None
+) -> list[tuple[registry.Thread, list[messages.Message]]]:
+    """What no command has shown the member yet. A thread with an urgent message comes first, and so does the message."""
     threads = [registry.load_thread(project, thread_name)] if thread_name else registry.threads_of(project, member)
     found = []
     for thread in threads:
-        new = messages.unseen(project, messages.list_messages(project, thread.name), thread, member)
+        listed = messages.list_messages(project, thread.name)
+        new = messages.unseen(project, listed, thread, member, messages.withdrawn(listed, agreement))
         if new:
             found.append((thread, new))
+    found.sort(key=lambda item: not item[1][0].urgent)
     return found
 
 
@@ -459,7 +467,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         raise UsageError(f"{member} is not linked in any open thread")
     deadline = time.monotonic() + args.timeout if args.timeout else None
     while True:
-        found = _new_messages(project, member, args.thread)
+        found = _new_messages(project, agreement, member, args.thread)
         if found:
             for thread, new in found:
                 _print_messages(project, thread, new, member, agreement)
@@ -480,11 +488,16 @@ def cmd_pending(args: argparse.Namespace) -> int:
     for thread in threads:
         listed = messages.list_messages(project, thread.name)
         owed = {m.id for m in messages.owed(project, listed, thread, member, agreement)}
-        new = {m.id for m in messages.unseen(project, listed, thread, member)}
+        new = {m.id for m in messages.unseen(project, listed, thread, member, messages.withdrawn(listed, agreement))}
         for message in listed:
             if message.id in owed or message.id in new:
                 state = ", ".join(s for s, on in (("unread", message.id in new), ("waits for your reply", message.id in owed)) if on)
-                rows.append({"thread": thread.name, "id": message.id, "kind": message.kind, "from": message.sender, "state": state})
+                row = {"thread": thread.name, "id": message.id, "kind": message.kind, "from": message.sender, "state": state}
+                if message.urgent:
+                    row["priority"] = messages.URGENT
+                    row["state"] = "URGENT, " + state
+                rows.append(row)
+    rows.sort(key=lambda row: "priority" not in row)
     if args.json:
         out(json.dumps(rows, indent=2))
         return 0
@@ -508,29 +521,37 @@ def cmd_read(args: argparse.Namespace) -> int:
     if reader:
         messages.mark_seen(project, args.thread, reader, [message.id])
         events.record(project, args.thread, message.id, "read", reader)
+        listed = messages.list_messages(project, args.thread)
+        newer = messages.unread_after(project, listed, thread, reader, message, messages.withdrawn(listed, agreement))
+        if newer:
+            ids = ", ".join(m.id + (" (urgent)" if m.urgent else "") for m in newer)
+            out(f"{message.sender} sent you newer messages you have not read: {ids}. Read them before you act on this one.")
     return 0
 
 
 def _state_rows(project: Project, agreement: Agreement, thread: registry.Thread) -> list[dict]:
     listed = messages.list_messages(project, thread.name)
     entries = events.load(project, thread.name)
+    gone = messages.withdrawn(listed, agreement)
     rows = []
     for message in listed:
         recipients = {}
         for name in messages.reached(thread, message):
-            found = messages.steps_for(project, thread, message, name, listed, entries)
+            found = messages.steps_for(project, thread, message, name, listed, entries, gone)
             now = events.current(found)
             recipients[name] = {"state": now.state, "at": now.at, "detail": now.detail, "steps": [s.to_json() for s in found]}
         rows.append({
             "thread": thread.name, "id": message.id, "kind": message.kind, "from": message.sender, "to": message.to,
-            "created": message.created, "expects_reply": messages.expects_reply(message, agreement), "recipients": recipients,
+            "created": message.created, "priority": message.priority, "reply_to": message.reply_to,
+            "supersedes": message.supersedes, "cancels": message.cancels,
+            "expects_reply": messages.expects_reply(message, agreement), "recipients": recipients,
         })
     return rows
 
 
 def _in_flight(row: dict) -> bool:
-    """A message someone still has to act on: not done when it expects a reply, not yet shown to its reader otherwise."""
-    finished = events.RANK["done"] if row["expects_reply"] else events.RANK["announced"]
+    """A message someone still has to act on: not settled when it expects a reply, not yet shown to its reader otherwise."""
+    finished = events.RANK[events.SETTLED] if row["expects_reply"] else events.RANK["announced"]
     return any(events.RANK[r["state"]] < finished for r in row["recipients"].values())
 
 
@@ -538,7 +559,8 @@ def _state_line(row: dict, name: str) -> str:
     now = row["recipients"][name]
     since = f" since {events.clock(now['at'])}, {events.age(now['at'])}" if now["at"] else ""
     detail = f" ({now['detail']})" if now["detail"] else ""
-    return f"{row['thread']} {row['id']} {row['kind']} {row['from']} -> {name}: {now['state']}{since}{detail}"
+    urgent = "URGENT " if row["priority"] == messages.URGENT else ""
+    return f"{row['thread']} {row['id']} {urgent}{row['kind']} {row['from']} -> {name}: {now['state']}{since}{detail}"
 
 
 def cmd_state(args: argparse.Namespace) -> int:
@@ -609,13 +631,28 @@ def cmd_log(args: argparse.Namespace) -> int:
     project, agreement = _context(args)
     thread = registry.load_thread(project, args.thread)
     listed = messages.list_messages(project, args.thread)
+    gone = messages.withdrawn(listed, agreement)
     if args.since:
         listed = [m for m in listed if m.number >= int(messages.normalize_id(args.since))]
     if not listed:
         out(f"No messages in {args.thread} yet.")
         return 0
     for message in listed:
-        out(messages.format_message(project, thread, message))
+        out(messages.format_message(project, thread, message, gone))
+    return 0
+
+
+def cmd_cancel(args: argparse.Namespace) -> int:
+    """Take a message back with a short message of the same kind, so the thread itself records it."""
+    project, agreement = _context(args)
+    sender = resolve_self(project, agreement, args.as_member)
+    original = messages.get_message(project, args.thread, args.id)
+    body = args.message or f"Cancelled {original.id}. Do not act on it."
+    message, reached = messages.send(project, agreement, args.thread, sender, original.kind, body, to=original.to, cancels=[original.id])
+    out(f"Posted {message.id}, which cancels {original.id} in {message.thread}.")
+    events.record(project, message.thread, message.id, "posted", sender)
+    if not args.no_wake:
+        _wake_all(project, agreement, message, reached)
     return 0
 
 
@@ -838,23 +875,35 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--to", help="a member, a role, or all (default: the other side)")
         p.add_argument("--attach", action="append", help="a file inside the project (repeatable)")
         p.add_argument("--no-wake", action="store_true", help="post without waking anyone")
+        p.add_argument("--urgent", action="store_true", help="to be read before older messages, and before the reader continues")
         as_option(p)
+
+    def new_message_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--reply-to", help="the id this message answers")
+        p.add_argument("--supersedes", action="append", metavar="ID", help="an earlier message of yours that this one replaces (repeatable)")
 
     p = command("send", cmd_send, "post a message")
     p.add_argument("thread")
     message_options(p, kind_required=True)
-    p.add_argument("--reply-to", help="the id this message answers")
+    new_message_options(p)
 
     p = command("ask", cmd_ask, "post a message, then wait for the reply")
     p.add_argument("thread")
     message_options(p, kind_required=True)
-    p.add_argument("--reply-to", help="the id this message answers")
+    new_message_options(p)
     p.add_argument("--timeout", type=float, help=f"seconds to wait (default: CROSSPATCH_WAIT or {DEFAULT_WAIT})")
 
     p = command("reply", cmd_reply, "answer a message")
     p.add_argument("thread")
     p.add_argument("id")
     message_options(p, kind_required=False)
+
+    p = command("cancel", cmd_cancel, "take back a message of yours before it is acted on")
+    p.add_argument("thread")
+    p.add_argument("id")
+    p.add_argument("-m", "--message", help="why, in a line (default: a plain notice)")
+    p.add_argument("--no-wake", action="store_true", help="post without waking anyone")
+    as_option(p)
 
     p = command("wait", cmd_wait, "keep waiting for the reply to a message")
     p.add_argument("thread")

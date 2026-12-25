@@ -157,6 +157,10 @@ class CodexQueueTest(BridgeCase):
             self.assertIn("already queued", output)
             self.assertEqual(len(self.calls()), 1)
             self.assertEqual(db.execute("SELECT count(*) FROM queued_items").fetchone(), (3,))
+            output = self.cli_ok("send", "art", "--as", "lead", "--kind", "BRIEF", "--urgent", "-m", "Stop, the client is here.")
+            self.assertNotIn("already queued", output)
+            self.assertEqual(len(self.calls()), 2)
+            self.assertIn("[crosspatch] URGENT BRIEF 0003", self.calls()[1][self.calls()[1].index("--message") + 1])
         self.assertIn("Paint the gate as well.", self.cli_ok("read", "art", "2"))
 
 
