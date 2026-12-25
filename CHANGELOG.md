@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- A seen mark set by a version before 0.4.0, such as a watcher still running during the update, shows as announced, not read.
+
 ## 0.4.0
 
 - Every message has a state for each member it reaches (posted, queued, delivered, failed, announced, read, working, done) with the time of each step, and `crosspatch state` shows it for a thread, one message or as JSON.
