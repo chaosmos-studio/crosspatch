@@ -24,7 +24,7 @@ RANK = {state: index for index, state in enumerate(STATES)}
 WAKE_STATES = ("delivered", "queued", "failed")
 # A reply of one of these kinds says the work goes on. A reply of any other kind closes the message.
 OPEN_REPLY_KINDS = frozenset({"PLAN", "QUESTION", "BLOCKED"})
-LEGACY = "before 0.4.0, time not recorded"
+LEGACY = "marked seen by a version before 0.4.0, time not recorded"
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,8 @@ def steps(
     """What happened to one message for one member it reached, oldest first.
 
     `replies` holds (id, kind, created) of the recipient's own answers to the message.
-    `seen_before` says the read cursor from before 0.4.0 lists the message.
+    `seen_before` says the read cursor lists the message. With no recorded step beside it, a version
+    before 0.4.0 set it, such as a watcher that was still running when the tool was updated.
     """
     found = [Step("posted", created)]
     recorded = False
@@ -106,7 +107,8 @@ def steps(
         elif event == "done":
             found.append(Step("done", at, f"marked done by {member}" if member else "marked done"))
     if seen_before and not recorded:
-        found.append(Step("read", "", LEGACY))
+        # An old seen mark came from `read` or from a watcher's printout, so it proves no more than announced.
+        found.append(Step("announced", "", LEGACY))
     for reply_id, kind, at in replies:
         state = "working" if kind.upper() in OPEN_REPLY_KINDS else "done"
         found.append(Step(state, at, f"answered with {reply_id} {kind}"))

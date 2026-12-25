@@ -87,12 +87,14 @@ class MessageStates(StateCase):
         self.assertIn("art 0004", shown)
         self.assertIn("and 2 older", shown)
 
-    def test_a_message_read_before_the_log_existed_shows_as_read_without_a_time(self) -> None:
+    def test_a_seen_mark_from_an_older_version_shows_as_announced_without_a_time(self) -> None:
         self.brief()
         messages.mark_seen(self.project, "art", "maker", ["0001"])
-        events.log_path(self.project, "art").unlink()
         now = self.state()
-        self.assertEqual((now["state"], now["at"], now["detail"]), ("read", "", events.LEGACY))
+        self.assertEqual((now["state"], now["at"], now["detail"]), ("announced", "", events.LEGACY))
+        self.cli_ok("read", "art", "0001", "--as", "maker")
+        self.assertEqual(self.states()[-1], "read")
+        self.assertNotIn(events.LEGACY, [step["detail"] for step in self.state()["steps"]])
 
     def test_a_broken_line_in_the_log_is_skipped(self) -> None:
         self.brief()
@@ -107,7 +109,7 @@ class MessageStates(StateCase):
         blocked.write_text("a file where the log folder should be", encoding="utf-8")
         self.brief()
         self.cli_ok("read", "art", "0001", "--as", "maker")
-        self.assertEqual(self.state()["state"], "read")
+        self.assertEqual(self.state()["state"], "announced")
         self.assertEqual(self.state()["detail"], events.LEGACY)
         self.assertEqual(messages.get_message(self.project, "art", "0001").body.strip(), "Paint the door.")
 
