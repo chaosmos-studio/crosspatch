@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Every message has a state for each member it reaches (posted, queued, delivered, failed, announced, read, working, done) with the time of each step, and `crosspatch state` shows it for a thread, one message or as JSON.
+- A wake reports delivered, queued or failed. `send` no longer calls a notice that only waits in a queue "woken".
+- A message that `watch` or `wait` printed is announced, not read. It is read when the member runs `read` or answers.
+- `crosspatch done` settles a message that needs no reply, so `status` and `pending` stop counting it.
+- `crosspatch doctor --release` compares the installed version with the newest release, and `--checkout` checks a source checkout.
+
 ## 0.3.0
 
 - The Codex wake adapter can steer a running daemon-owned turn or start an idle thread.

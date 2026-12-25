@@ -18,9 +18,9 @@ crosspatch is the agreement on top of the pipe:
 crosspatch needs Python 3.11 or newer, on Linux or macOS, and nothing else.
 
 ```sh
-pipx install git+https://github.com/chaosmos-studio/crosspatch@v0.3.0
+pipx install git+https://github.com/chaosmos-studio/crosspatch@v0.4.0
 # or
-uv tool install git+https://github.com/chaosmos-studio/crosspatch@v0.3.0
+uv tool install git+https://github.com/chaosmos-studio/crosspatch@v0.4.0
 ```
 
 ## Supported agents
@@ -158,7 +158,35 @@ Talking:
 - `crosspatch reply <thread> <id> [<file> | -m <text>]`
 - `crosspatch wait <thread> <id>`, `crosspatch watch [<thread>]`, `crosspatch pending`, `crosspatch read <thread> <id>`, `crosspatch log <thread>`
 
+- `crosspatch state [<thread> [<id>]]` shows what happened to each message, and `crosspatch done <thread> <id>` settles one.
+
 Everything else: `crosspatch --help`.
+
+## What happened to a message
+
+Every message has a state for each member it reaches, with the time of each step:
+
+| State | What it means |
+| --- | --- |
+| posted | Saved in the thread. |
+| queued | A wake left a notice where the member will look, and nothing confirms when. |
+| delivered | The notice entered the member's session. |
+| failed | The wake did not work. The message still waits in `pending`. |
+| announced | A `watch` or `wait` printed the message for the member. Whether anyone read that output is not known. |
+| read | The member ran `read` on it, or answered it. |
+| working | The member answered with a PLAN, QUESTION or BLOCKED. |
+| done | The member answered with any other kind, or someone ran `crosspatch done` on it. |
+
+```sh
+crosspatch state                 # what is still in flight, in every open thread
+crosspatch state art 0007        # one message, every step and its time
+crosspatch state art --json      # the same for a program
+crosspatch done art 0007         # this one needs no reply
+crosspatch done art --through 0040   # nor does anything that waits for me up to 0040
+```
+
+`send` and `reply` say the same thing in a word for each member: `woken`, `queued, not woken yet` or `not woken`.
+The steps are kept in `.crosspatch/state/events/<thread>.jsonl`, one line each, and a message never depends on that file.
 
 ## Waking a session
 
@@ -188,6 +216,7 @@ A woken agent gets a one-line notice, never the message itself:
 ```
 
 `crosspatch wake-test <member>` sends a test notice, and `crosspatch doctor` checks every member's adapter.
+`crosspatch doctor --release` also compares the installed version with the newest release, and `--checkout <folder>` does the same for a source checkout.
 
 ### Your own adapter
 
@@ -226,7 +255,7 @@ Register the class under the `crosspatch.wake` entry point group of your package
   bridge.toml          the working agreement
   members.json         named sessions and how to wake them
   threads/<thread>/    thread.json and the messages, 0001.md onwards
-  state/               read marks, locks and logs, ignored by git
+  state/               read marks, message events, locks and logs, ignored by git
 ```
 
 ## Licence
