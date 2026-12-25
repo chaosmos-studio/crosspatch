@@ -18,9 +18,9 @@ crosspatch is the agreement on top of the pipe:
 crosspatch needs Python 3.11 or newer, on Linux or macOS, and nothing else.
 
 ```sh
-pipx install git+https://github.com/chaosmos-studio/crosspatch@v0.4.1
+pipx install git+https://github.com/chaosmos-studio/crosspatch@v0.5.0
 # or
-uv tool install git+https://github.com/chaosmos-studio/crosspatch@v0.4.1
+uv tool install git+https://github.com/chaosmos-studio/crosspatch@v0.5.0
 ```
 
 ## Supported agents
@@ -156,8 +156,8 @@ Talking:
 - `crosspatch ask ...` sends, then waits for the reply, nine minutes by default.
   If none comes, it prints the `wait` command that keeps waiting.
 - `crosspatch reply <thread> <id> [<file> | -m <text>]`
+- `--urgent` on any of the three, `--supersedes <id>` on `send` and `ask`, and `crosspatch cancel <thread> <id>`
 - `crosspatch wait <thread> <id>`, `crosspatch watch [<thread>]`, `crosspatch pending`, `crosspatch read <thread> <id>`, `crosspatch log <thread>`
-
 - `crosspatch state [<thread> [<id>]]` shows what happened to each message, and `crosspatch done <thread> <id>` settles one.
 
 Everything else: `crosspatch --help`.
@@ -175,6 +175,7 @@ Every message has a state for each member it reaches, with the time of each step
 | announced | A `watch` or `wait` printed the message for the member. Whether anyone read that output is not known. |
 | read | The member ran `read` on it, or answered it. |
 | working | The member answered with a PLAN, QUESTION or BLOCKED. |
+| superseded, cancelled | Its sender, or the human, took it back with a later message. Nobody acts on it. |
 | done | The member answered with any other kind, or someone ran `crosspatch done` on it. |
 
 ```sh
@@ -184,6 +185,21 @@ crosspatch state art --json      # the same for a program
 crosspatch done art 0007         # this one needs no reply
 crosspatch done art --through 0040   # nor does anything that waits for me up to 0040
 ```
+
+## Urgent messages and corrections
+
+```sh
+crosspatch send art --kind BRIEF --urgent -m "Stop, the client changed the colour."
+crosspatch send art --kind BRIEF --supersedes 0007 -m "Paint it green, not blue."
+crosspatch cancel art 0007 -m "The door is not ours to paint."
+```
+
+- **Urgent** messages come first in `pending` and `watch`, and their notice says to read them before anything else.
+  Where the adapter can reach a running turn it does. Where it can only queue, `state` says queued at once.
+- **Supersede and cancel** are for the sender of the first message, or the human. The first message is marked, drops out of `pending` and `watch`, and a reply to it is refused with the id to read instead.
+  Both are ordinary messages in the thread, so the record shows what was taken back and when.
+- **Read first:** a reply is refused while the same sender has newer messages the replier has not been shown, with their ids.
+  A plan can then never answer a brief whose correction is still unread. The human is never held.
 
 `send` and `reply` say the same thing in a word for each member: `woken`, `queued, not woken yet` or `not woken`.
 The steps are kept in `.crosspatch/state/events/<thread>.jsonl`, one line each, and a message never depends on that file.

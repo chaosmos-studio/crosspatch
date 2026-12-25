@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- `--urgent` on `send`, `ask` and `reply`: the message comes first in `pending` and `watch`, its notice says to read it before anything else, and it is never merged into a notice that already waits.
+- `send --supersedes <id>` replaces an earlier message and `crosspatch cancel <thread> <id>` takes one back, for its sender or the human. The first message is marked, leaves `pending` and `watch`, and a reply to it is refused with the id to read instead.
+- A reply is refused while the same sender has newer messages the replier has not been shown, so a plan cannot answer a brief whose correction is unread.
+- `state` shows urgent, superseded and cancelled, and its JSON carries the priority and what each message replies to or takes back.
+
 ## 0.4.1
 
 - A seen mark set by a version before 0.4.0, such as a watcher still running during the update, shows as announced, not read.
