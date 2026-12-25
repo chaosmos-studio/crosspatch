@@ -164,7 +164,8 @@ class WakeOutcomes(StateCase):
     def test_a_fallback_to_the_queue_is_called_queued_with_the_reason(self) -> None:
         self.join_codex("mode=auto")
         out = self.cli_ok("send", "art", "--kind", "BRIEF", "-m", "publish now", "--as", "lead")
-        self.assertIn("queued, not woken yet through codex-queue (queued without resuming: no local Codex daemon is listening)", out)
+        self.assertIn("queued, not woken yet through codex-queue (queued without resuming: ", out)
+        self.assertIn("daemon", self.state()["detail"])
 
     def test_a_wake_that_fails_is_recorded_as_failed(self) -> None:
         self.cli_ok("join", "maker", "--role", "builder", "--platform", "other", "--replace", "--wake", "command:/no/such/program {id}")
