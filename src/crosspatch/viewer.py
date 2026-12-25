@@ -142,7 +142,7 @@ class Site:
         last = listed[-1].created.replace("T", " ")[:16] if listed else "no messages yet"
         waiting = []
         for member in thread.members:
-            count = len(messages.unanswered(listed, thread, member, agreement))
+            count = len(messages.owed(project, listed, thread, member, agreement))
             if count:
                 waiting.append(f"{member} owes {count}")
         return len(listed), last, waiting

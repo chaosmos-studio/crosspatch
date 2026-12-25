@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, TextIO
 
-from crosspatch import fsutil, messages
+from crosspatch import events, fsutil, messages
 from crosspatch.agreement import load_agreement
 from crosspatch.errors import CrossError
 from crosspatch.project import Project, find_project
@@ -82,6 +82,10 @@ def run_wake_hook(stdin: TextIO, stderr: TextIO, max_seconds: float = HOOK_TIMEO
                 agreement = load_agreement(project)
                 for thread, message in found:
                     messages.mark_notified(project, thread, member.name, [message.id])
+                    events.record(
+                        project, thread, message.id, "wake", member.name,
+                        adapter="claude-hook", state="delivered", detail="the hook woke the session with the notice",
+                    )
                     carried = go_ahead_from(project, agreement, message.sender, message.kind)
                     notice = Notice(project, thread, message.id, message.sender, message.kind, member.name, carried)
                     print(notice.text(), file=stderr)
@@ -104,7 +108,7 @@ def run_stop_hook(stdin: TextIO, stdout: TextIO) -> int:
     waiting = []
     for thread in threads_of(project, member.name):
         listed = messages.list_messages(project, thread.name)
-        waiting += [f"{thread.name} {m.id} ({m.kind} from {m.sender})" for m in messages.unanswered(listed, thread, member.name, agreement)]
+        waiting += [f"{thread.name} {m.id} ({m.kind} from {m.sender})" for m in messages.owed(project, listed, thread, member.name, agreement)]
     if not waiting:
         return 0
     reason = (

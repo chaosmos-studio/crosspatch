@@ -6,14 +6,17 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shlex
+import subprocess
 import sys
 import time
+import tomllib
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
-from crosspatch import __version__, discovery, fsutil, hook, instructions, messages, picker, registry, viewer, wake
+from crosspatch import __version__, discovery, events, fsutil, hook, instructions, messages, picker, registry, viewer, wake
 from crosspatch.agreement import Agreement, load_agreement, write_default
 from crosspatch.errors import CrossError, TimedOut, UsageError
 from crosspatch.project import BRIDGE_DIR, Project, check_name, find_project, known_projects, remember_project, state_home
@@ -21,6 +24,9 @@ from crosspatch.project import BRIDGE_DIR, Project, check_name, find_project, kn
 DEFAULT_WAIT = 540
 POLL = 2.0
 PLATFORM_ALIASES = {"claude": "claude-code", "claude-code": "claude-code", "codex": "codex", "tmux": "tmux"}
+WAKE_WORDS = {"delivered": "woken", "queued": "queued, not woken yet", "failed": "not woken"}
+STATE_LIMIT = 20
+REPOSITORY = "https://github.com/chaosmos-studio/crosspatch"
 
 
 def out(text: str = "") -> None:
@@ -84,14 +90,17 @@ def _wake_all(project: Project, agreement: Agreement, message: messages.Message,
             member = registry.get_member(project, agreement, name)
         except CrossError:
             continue
-        if member.wake.adapter == "poll":
-            out(f"  {name}: will see it when it watches or checks pending")
-            continue
         carried = registry.go_ahead_from(project, agreement, message.sender, message.kind)
         notice = wake.Notice(project, message.thread, message.id, message.sender, message.kind, name, carried)
         result = wake.wake_member(project, member, notice)
-        state = "woken" if result.ok else "not woken"
-        out(f"  {name}: {state} through {member.wake.adapter} ({result.detail})")
+        events.record(
+            project, message.thread, message.id, "wake", name,
+            adapter=member.wake.adapter, state=result.outcome, detail=result.detail,
+        )
+        if member.wake.adapter == "poll":
+            out(f"  {name}: will see it when it watches or checks pending")
+            continue
+        out(f"  {name}: {WAKE_WORDS[result.outcome]} through {member.wake.adapter} ({result.detail})")
 
 
 # Setup
@@ -305,7 +314,7 @@ def _thread_lines(project: Project, agreement: Agreement, thread: registry.Threa
     listed = messages.list_messages(project, thread.name)
     roles = "; ".join(f"{role}: {', '.join(names)}" for role, names in thread.roles.items() if names)
     last = f"last {listed[-1].id} {listed[-1].kind} from {listed[-1].sender}, {listed[-1].created[:16].replace('T', ' ')}" if listed else "no messages yet"
-    waiting = [f"{m} owes {len(messages.unanswered(listed, thread, m, agreement))}" for m in thread.members]
+    waiting = [f"{m} owes {len(messages.owed(project, listed, thread, m, agreement))}" for m in thread.members]
     waiting = [w for w in waiting if not w.endswith(" owes 0")]
     lines = [f"{thread.name} ({thread.status}): {roles}", f"  {len(listed)} messages, {last}"]
     if waiting:
@@ -350,7 +359,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                 continue
             check = wake.get_adapter(member.wake.adapter).check(project, member)
             new = len(messages.unseen(project, listed, thread, name))
-            owes = len(messages.unanswered(listed, thread, name, agreement))
+            owes = len(messages.owed(project, listed, thread, name, agreement))
             out(f"  {name} ({thread.role_of(name)}, {member.platform}): {new} unread, owes {owes} replies")
             out(f"    wake {member.wake}: {'ok' if check.ok else 'not ready'}, {check.detail}")
         out()
@@ -375,6 +384,9 @@ def _post(args: argparse.Namespace, reply_to: str | None = None) -> tuple[Projec
         to=args.to, reply_to=reply_to or getattr(args, "reply_to", None), attach=args.attach or [],
     )
     out(f"Posted {message.id} ({message.kind}) to {message.to} in {message.thread}.")
+    events.record(project, message.thread, message.id, "posted", sender)
+    if reply_to:
+        events.record(project, message.thread, reply_to, "read", sender, detail=f"answered with {message.id}")
     if not args.no_wake:
         _wake_all(project, agreement, message, reached)
     return project, agreement, message
@@ -388,8 +400,15 @@ def _await_reply(project: Project, agreement: Agreement, thread_name: str, messa
         raise TimedOut()
     thread = registry.load_thread(project, thread_name)
     _print_messages(project, thread, found, member, agreement)
-    messages.mark_seen(project, thread_name, member, [m.id for m in found])
+    _announced(project, thread_name, member, found, "printed by wait")
     return 0
+
+
+def _announced(project: Project, thread_name: str, member: str, found: list[messages.Message], how: str) -> None:
+    """A command printed these messages for the member. Whether anyone read the output is not known, so this is not read."""
+    messages.mark_seen(project, thread_name, member, [m.id for m in found])
+    for message in found:
+        events.record(project, thread_name, message.id, "announced", member, detail=how)
 
 
 def _wait_seconds(args: argparse.Namespace) -> float:
@@ -444,7 +463,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         if found:
             for thread, new in found:
                 _print_messages(project, thread, new, member, agreement)
-                messages.mark_seen(project, thread.name, member, [m.id for m in new])
+                _announced(project, thread.name, member, new, "printed by watch")
             out(f"Answer with: {_cli_prefix(project)} reply <thread> <id> --as {member}")
             return 0
         if deadline is not None and time.monotonic() >= deadline:
@@ -460,7 +479,7 @@ def cmd_pending(args: argparse.Namespace) -> int:
     rows = []
     for thread in threads:
         listed = messages.list_messages(project, thread.name)
-        owed = {m.id for m in messages.unanswered(listed, thread, member, agreement)}
+        owed = {m.id for m in messages.owed(project, listed, thread, member, agreement)}
         new = {m.id for m in messages.unseen(project, listed, thread, member)}
         for message in listed:
             if message.id in owed or message.id in new:
@@ -488,6 +507,101 @@ def cmd_read(args: argparse.Namespace) -> int:
     _print_messages(project, thread, [message], reader or "", agreement)
     if reader:
         messages.mark_seen(project, args.thread, reader, [message.id])
+        events.record(project, args.thread, message.id, "read", reader)
+    return 0
+
+
+def _state_rows(project: Project, agreement: Agreement, thread: registry.Thread) -> list[dict]:
+    listed = messages.list_messages(project, thread.name)
+    entries = events.load(project, thread.name)
+    rows = []
+    for message in listed:
+        recipients = {}
+        for name in messages.reached(thread, message):
+            found = messages.steps_for(project, thread, message, name, listed, entries)
+            now = events.current(found)
+            recipients[name] = {"state": now.state, "at": now.at, "detail": now.detail, "steps": [s.to_json() for s in found]}
+        rows.append({
+            "thread": thread.name, "id": message.id, "kind": message.kind, "from": message.sender, "to": message.to,
+            "created": message.created, "expects_reply": messages.expects_reply(message, agreement), "recipients": recipients,
+        })
+    return rows
+
+
+def _in_flight(row: dict) -> bool:
+    """A message someone still has to act on: not done when it expects a reply, not yet shown to its reader otherwise."""
+    finished = events.RANK["done"] if row["expects_reply"] else events.RANK["announced"]
+    return any(events.RANK[r["state"]] < finished for r in row["recipients"].values())
+
+
+def _state_line(row: dict, name: str) -> str:
+    now = row["recipients"][name]
+    since = f" since {events.clock(now['at'])}, {events.age(now['at'])}" if now["at"] else ""
+    detail = f" ({now['detail']})" if now["detail"] else ""
+    return f"{row['thread']} {row['id']} {row['kind']} {row['from']} -> {name}: {now['state']}{since}{detail}"
+
+
+def cmd_state(args: argparse.Namespace) -> int:
+    project, agreement = _context(args)
+    if args.id and not args.thread:
+        raise UsageError("give the thread before the message id")
+    threads = [registry.load_thread(project, args.thread)] if args.thread else [t for t in registry.list_threads(project) if t.status == "open"]
+    rows = [row for thread in threads for row in _state_rows(project, agreement, thread)]
+    if args.id:
+        wanted = messages.normalize_id(args.id)
+        rows = [row for row in rows if row["id"] == wanted]
+        if not rows:
+            raise UsageError(f"thread {args.thread!r} has no message {wanted}")
+    elif not args.all:
+        rows = [row for row in rows if _in_flight(row)]
+    if args.json:
+        out(json.dumps(rows, indent=2))
+        return 0
+    if args.id:
+        row = rows[0]
+        out(f"{row['thread']} {row['id']} {row['kind']} from {row['from']} to {row['to']}")
+        for name, reached in row["recipients"].items():
+            out(f"  {name}: {reached['state']}")
+            for step in reached["steps"]:
+                when = events.clock(step["at"]) or "-"
+                out(f"    {when:<12} {step['state']}" + (f" ({step['detail']})" if step["detail"] else ""))
+        if not row["recipients"]:
+            out("  It reaches nobody who is in the thread now.")
+        return 0
+    if not rows:
+        out("Every message is done." if not args.all else "No messages yet.")
+        return 0
+    limit = len(rows) if args.limit <= 0 else args.limit
+    for row in rows[-limit:]:
+        for name in row["recipients"]:
+            out(_state_line(row, name))
+    if len(rows) > limit:
+        out(f"and {len(rows) - limit} older. Show them with --limit 0, or settle them with `crosspatch done`.")
+    return 0
+
+
+def cmd_done(args: argparse.Namespace) -> int:
+    project, agreement = _context(args)
+    member = resolve_self(project, agreement, args.as_member)
+    thread = registry.load_thread(project, args.thread)
+    if thread.role_of(member) is None:
+        raise UsageError(f"{member!r} is not in thread {args.thread!r}")
+    listed = messages.list_messages(project, args.thread)
+    known = {m.id for m in listed}
+    chosen = [messages.normalize_id(i) for i in args.ids]
+    missing = [i for i in chosen if i not in known]
+    if missing:
+        raise UsageError(f"thread {args.thread!r} has no message {', '.join(missing)}")
+    if args.through:
+        last = int(messages.normalize_id(args.through))
+        chosen += [m.id for m in messages.owed(project, listed, thread, member, agreement) if m.number <= last]
+    if not chosen:
+        raise UsageError("give the message ids, or --through <id> for everything that waits for your reply up to that id")
+    settled = events.done_ids(events.load(project, args.thread))
+    fresh = [i for i in dict.fromkeys(chosen) if i not in settled]
+    for message_id in fresh:
+        events.record(project, args.thread, message_id, "done", member)
+    out(f"Marked {len(fresh)} done in {args.thread}." if fresh else "Nothing new to mark: those are already done.")
     return 0
 
 
@@ -598,8 +712,55 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             if args.clean:
                 for path in stale:
                     path.unlink(missing_ok=True)
+    if args.release or args.checkout:
+        problems += _release_check(args.checkout)
     out("All good." if not problems else f"{problems} problems.")
     return 0 if not problems else 1
+
+
+def _version_key(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+def latest_release() -> str:
+    """The newest version tag of the public repository, or "" when it cannot be reached."""
+    try:
+        done = subprocess.run(
+            ["git", "ls-remote", "--tags", "--refs", REPOSITORY], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    tags = re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", done.stdout, re.MULTILINE) if done.returncode == 0 else []
+    return max(tags, key=_version_key, default="")
+
+
+def _release_check(checkout: str | None) -> int:
+    """Compare the installed version with the newest release, and with a checkout when one is given."""
+    problems = 0
+    latest = latest_release()
+    if not latest:
+        out(f"release: could not read the tags of {REPOSITORY}")
+        problems += 1
+    elif _version_key(latest) > _version_key(__version__):
+        out(f"release: {latest} is out and this is {__version__}. Update with `uv tool install --force git+{REPOSITORY}@v{latest}`.")
+        problems += 1
+    elif _version_key(latest) < _version_key(__version__):
+        out(f"release: this is {__version__}, ahead of the newest release {latest}")
+    else:
+        out(f"release: {__version__} is the newest release")
+    if checkout:
+        path = Path(checkout).expanduser().resolve() / "pyproject.toml"
+        try:
+            found = str(tomllib.loads(path.read_text(encoding="utf-8"))["project"]["version"])
+        except (OSError, KeyError, ValueError):
+            out(f"checkout: cannot read a version from {path}")
+            return problems + 1
+        if latest and _version_key(found) < _version_key(latest):
+            out(f"checkout: {path.parent} is at {found}, behind the newest release {latest}. Pull it.")
+            problems += 1
+        else:
+            out(f"checkout: {path.parent} is at {found}")
+    return problems
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -717,6 +878,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id")
     as_option(p)
 
+    p = command("state", cmd_state, "what happened to each message: posted, queued, delivered, announced, read, working, done")
+    p.add_argument("thread", nargs="?", help="one thread (default: every open thread)")
+    p.add_argument("id", nargs="?", help="one message, with every step and its time")
+    p.add_argument("--all", action="store_true", help="every message, not only the ones still in flight")
+    p.add_argument("--limit", type=int, default=STATE_LIMIT, help=f"the newest messages to list (default: {STATE_LIMIT}, 0 for all)")
+    p.add_argument("--json", action="store_true")
+
+    p = command("done", cmd_done, "mark messages done, so they stop waiting for a reply")
+    p.add_argument("thread")
+    p.add_argument("ids", nargs="*", metavar="id")
+    p.add_argument("--through", metavar="ID", help="also everything that waits for your reply up to this id")
+    as_option(p)
+
     p = command("log", cmd_log, "print a whole thread, oldest first")
     p.add_argument("thread")
     p.add_argument("--since", help="start at this id")
@@ -745,6 +919,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("doctor", cmd_doctor, "check the bridge and the wake adapters")
     p.add_argument("--clean", action="store_true", help="remove unfinished writes older than an hour")
+    p.add_argument("--release", action="store_true", help="also compare this version with the newest release (asks the public repository)")
+    p.add_argument("--checkout", help="also compare a source checkout's version with the newest release")
     return parser
 
 

@@ -68,8 +68,25 @@ class TestNotice(Notice):
 
 @dataclass(frozen=True)
 class Result:
+    """What a wake did. `state` is delivered, queued or failed, and is left empty by adapters that only say ok or not.
+
+    Delivered means the notice entered the member's session. Queued means it waits somewhere the member
+    will look, with nothing confirming when. The message itself is saved either way.
+    """
+
     ok: bool
     detail: str
+    state: str = ""
+
+    @property
+    def outcome(self) -> str:
+        if self.state in ("delivered", "queued", "failed"):
+            return self.state
+        return "delivered" if self.ok else "failed"
+
+
+def queued(detail: str) -> Result:
+    return Result(True, detail, "queued")
 
 
 class Adapter:
@@ -103,7 +120,7 @@ class Poll(Adapter):
     summary = "Push nothing. The member runs `crosspatch watch` or checks `crosspatch pending`."
 
     def wake(self, project: Project, member: Member, notice: Notice) -> Result:
-        return Result(True, "waits for the member to watch or check pending")
+        return queued("waits for the member to watch or check pending")
 
 
 @functools.cache
@@ -166,7 +183,7 @@ class CodexQueue(Adapter):
             with fsutil.locked(lock):
                 if _codex_notice_is_waiting(thread_id, project, notice.recipient):
                     detail = "a Crosspatch notice for this project is already queued"
-                    return Result(True, f"{detail} ({fallback})" if fallback else detail)
+                    return queued(f"{detail} ({fallback})" if fallback else detail)
                 return self._enqueue(member, notice, fallback)
         except (OSError, TimeoutError) as error:
             return Result(False, str(error))
@@ -182,18 +199,18 @@ class CodexQueue(Adapter):
         if not result.ok:
             return result
         if fallback:
-            return Result(True, f"queued without resuming: {fallback}")
+            return queued(f"queued without resuming: {fallback}")
         if not resume:
             if mode == "never":
-                return Result(True, "queued without resuming")
-            return Result(True, "queued. Codex delivers it the next time the thread resumes (this Codex has no --resume)")
+                return queued("queued without resuming")
+            return queued("queued. Codex delivers it the next time the thread resumes (this Codex has no --resume)")
         if "already has an active writer" in output:
-            return Result(True, "queued, not resumed: another Codex app server owns the thread, such as the Desktop app")
+            return queued("queued, not resumed: another Codex app server owns the thread, such as the Desktop app")
         if "could not resume" in output:
             if "daemon" in output and ("not running" in output or "no local daemon" in output):
-                return Result(True, "queued, not resumed: Codex found no local daemon")
-            return Result(True, "queued, but Codex could not resume the thread")
-        return Result(True, "queued and resumed")
+                return queued("queued, not resumed: Codex found no local daemon")
+            return queued("queued, but Codex could not resume the thread")
+        return Result(True, "queued and resumed", "delivered")
 
 
 def _codex_notice_is_waiting(thread_id: str, project: Project, recipient: str) -> bool:
@@ -257,7 +274,7 @@ class ClaudeHook(Adapter):
 
     def check(self, project: Project, member: Member) -> Result:
         if fsutil.lock_is_held(claude_hook_lock(project, member.name)):
-            return Result(True, "hook armed: the session is waiting for messages")
+            return queued("hook armed: the session is waiting for messages")
         installed = any(
             "crosspatch" in p.read_text(encoding="utf-8")
             for p in (project.root / ".claude" / "settings.local.json", project.root / ".claude" / "settings.json")
@@ -265,7 +282,7 @@ class ClaudeHook(Adapter):
         )
         if not installed:
             return Result(False, "no crosspatch hook in .claude/settings.local.json. The human runs `crosspatch hook install`.")
-        return Result(True, "hook installed, not armed now: it arms when the session starts or ends a turn")
+        return queued("hook installed, not armed now: it arms when the session starts or ends a turn")
 
     def wake(self, project: Project, member: Member, notice: Notice) -> Result:
         return self.check(project, member)
@@ -399,4 +416,4 @@ def wake_member(project: Project, member: Member, notice: Notice) -> Result:
     try:
         return get_adapter(member.wake.adapter).wake(project, member, notice)
     except Exception as exc:  # noqa: BLE001 - the message is saved, so a wake failure is only reported
-        return Result(False, f"{member.wake.adapter} failed: {exc}")
+        return Result(False, f"{member.wake.adapter} failed: {exc}", "failed")

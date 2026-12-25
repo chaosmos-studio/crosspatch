@@ -6,11 +6,12 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from crosspatch import fsutil, secretcheck
+from crosspatch import events, fsutil, secretcheck
 from crosspatch.agreement import Agreement
 from crosspatch.errors import DataError, UsageError
 from crosspatch.project import Project
@@ -308,14 +309,40 @@ def has_reply_from(messages: list[Message], message: Message, member: str) -> bo
     return any(m.reply_to == message.id and m.sender == member for m in messages)
 
 
-def unanswered(messages: list[Message], thread: Thread, member: str, agreement: Agreement) -> list[Message]:
+def expects_reply(message: Message, agreement: Agreement) -> bool:
+    kind = agreement.kinds.get(message.kind)
+    return kind.expects_reply if kind else True
+
+
+def unanswered(
+    messages: list[Message], thread: Thread, member: str, agreement: Agreement, settled: Collection[str] = ()
+) -> list[Message]:
+    """Messages that still wait for this member's reply. `settled` holds the ids someone marked done."""
     result = []
     for message in messages:
-        kind = agreement.kinds.get(message.kind)
-        expects = kind.expects_reply if kind else True
-        if expects and addressed_to(thread, message, member) and not has_reply_from(messages, message, member):
+        if message.id in settled or not expects_reply(message, agreement):
+            continue
+        if addressed_to(thread, message, member) and not has_reply_from(messages, message, member):
             result.append(message)
     return result
+
+
+def owed(project: Project, messages: list[Message], thread: Thread, member: str, agreement: Agreement) -> list[Message]:
+    """`unanswered`, without the messages marked done in the thread's event log."""
+    return unanswered(messages, thread, member, agreement, events.done_ids(events.load(project, thread.name)))
+
+
+def reached(thread: Thread, message: Message) -> list[str]:
+    return thread.resolve(message.to, message.sender)
+
+
+def steps_for(
+    project: Project, thread: Thread, message: Message, recipient: str, listed: list[Message], entries: list[dict[str, Any]]
+) -> list[events.Step]:
+    """What happened to `message` for one member it reached, from the event log, the replies and the old read cursor."""
+    replies = [(m.id, m.kind, m.created) for m in listed if m.reply_to == message.id and m.sender == recipient]
+    seen = message.number in set(_cursor(project, thread.name, recipient)["seen"])
+    return events.steps(message.id, message.created, recipient, entries, replies, seen)
 
 
 def unseen(project: Project, messages: list[Message], thread: Thread, member: str) -> list[Message]:
