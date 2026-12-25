@@ -66,7 +66,7 @@ And you watch, whenever you like:
 
 ```sh
 crosspatch log art
-crosspatch view --open               # a local page with images inline
+crosspatch view --open               # the control room, a local page of everything
 ```
 
 Inside a supported session crosspatch works out which member is running it.
@@ -204,6 +204,23 @@ crosspatch cancel art 0007 -m "The door is not ours to paint."
 `send` and `reply` say the same thing in a word for each member: `woken`, `queued, not woken yet` or `not woken`.
 The steps are kept in `.crosspatch/state/events/<thread>.jsonl`, one line each, and a message never depends on that file.
 
+## The control room
+
+```sh
+crosspatch view --open
+```
+
+A local page that shows the whole bridge at once and reloads itself when anything changes.
+
+- **Members:** which tool each one runs on, its role in each thread, and how it is doing now: busy, idle, stuck or waiting on you, with the message that says why.
+- **Who leads whom:** a line from each lead to every member it briefs, and the thread they share.
+- **In flight:** every message someone still has to act on, drawn as a line of stations (posted, sent, shown, read, working, done) with the time under each one reached.
+- **A thread:** every message in full, with its journey to each member and what replaced or cancelled it.
+- **A member:** the end of its own Claude Code or Codex chat beside its crosspatch messages, so you can see what it did after a notice arrived.
+
+The control room only reads. It answers nothing but GET, writes no file, and has no button that sends, wakes or changes anything.
+A member's chat is read from the tool's own local files, whose formats are internal and can change. When one does, the page says "Format not understood" for that chat and the rest keeps working.
+
 ## Waking a session
 
 A message is saved before any wake runs.
@@ -249,7 +266,9 @@ Register the class under the `crosspatch.wake` entry point group of your package
 - A check before sending refuses a message or text attachment that looks like a key, token or password.
   It names the line, never the secret. Add your own patterns in `bridge.toml`.
 - Attachments must be files inside the project, and a symbolic link that points outside is refused.
-- The only network port is the viewer's, on 127.0.0.1, behind a random path, answering only requests addressed to 127.0.0.1 or localhost.
+- The only network port is the control room's, on 127.0.0.1, behind a random path, answering only requests addressed to 127.0.0.1 or localhost.
+  It loads nothing from the internet, and its one script may only ask its own server whether anything changed.
+  It shows the end of each member's chat to whoever has the address, so treat the address as you treat the chats.
 - Members are named, not authenticated. Any process that runs as your user can write to the bridge folder, as it can write any of your files.
 
 ## Known limits

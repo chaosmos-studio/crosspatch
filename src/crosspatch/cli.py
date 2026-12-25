@@ -16,7 +16,7 @@ import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
-from crosspatch import __version__, discovery, events, fsutil, hook, instructions, messages, picker, registry, viewer, wake
+from crosspatch import __version__, control, discovery, events, fsutil, hook, instructions, messages, picker, registry, viewer, wake
 from crosspatch.agreement import Agreement, load_agreement, write_default
 from crosspatch.errors import CrossError, TimedOut, UsageError
 from crosspatch.project import BRIDGE_DIR, Project, check_name, find_project, known_projects, remember_project, state_home
@@ -529,32 +529,6 @@ def cmd_read(args: argparse.Namespace) -> int:
     return 0
 
 
-def _state_rows(project: Project, agreement: Agreement, thread: registry.Thread) -> list[dict]:
-    listed = messages.list_messages(project, thread.name)
-    entries = events.load(project, thread.name)
-    gone = messages.withdrawn(listed, agreement)
-    rows = []
-    for message in listed:
-        recipients = {}
-        for name in messages.reached(thread, message):
-            found = messages.steps_for(project, thread, message, name, listed, entries, gone)
-            now = events.current(found)
-            recipients[name] = {"state": now.state, "at": now.at, "detail": now.detail, "steps": [s.to_json() for s in found]}
-        rows.append({
-            "thread": thread.name, "id": message.id, "kind": message.kind, "from": message.sender, "to": message.to,
-            "created": message.created, "priority": message.priority, "reply_to": message.reply_to,
-            "supersedes": message.supersedes, "cancels": message.cancels,
-            "expects_reply": messages.expects_reply(message, agreement), "recipients": recipients,
-        })
-    return rows
-
-
-def _in_flight(row: dict) -> bool:
-    """A message someone still has to act on: not settled when it expects a reply, not yet shown to its reader otherwise."""
-    finished = events.RANK[events.SETTLED] if row["expects_reply"] else events.RANK["announced"]
-    return any(events.RANK[r["state"]] < finished for r in row["recipients"].values())
-
-
 def _state_line(row: dict, name: str) -> str:
     now = row["recipients"][name]
     since = f" since {events.clock(now['at'])}, {events.age(now['at'])}" if now["at"] else ""
@@ -568,14 +542,14 @@ def cmd_state(args: argparse.Namespace) -> int:
     if args.id and not args.thread:
         raise UsageError("give the thread before the message id")
     threads = [registry.load_thread(project, args.thread)] if args.thread else [t for t in registry.list_threads(project) if t.status == "open"]
-    rows = [row for thread in threads for row in _state_rows(project, agreement, thread)]
+    rows = [row for thread in threads for row in control.thread_rows(project, agreement, thread)]
     if args.id:
         wanted = messages.normalize_id(args.id)
         rows = [row for row in rows if row["id"] == wanted]
         if not rows:
             raise UsageError(f"thread {args.thread!r} has no message {wanted}")
     elif not args.all:
-        rows = [row for row in rows if _in_flight(row)]
+        rows = [row for row in rows if control.in_flight(row)]
     if args.json:
         out(json.dumps(rows, indent=2))
         return 0
@@ -715,8 +689,8 @@ def cmd_view(args: argparse.Namespace) -> int:
     if not projects:
         raise UsageError("no projects with a bridge yet")
     server, url = viewer.serve(projects, args.port)
-    out(f"crosspatch view: {url}")
-    out("It listens on 127.0.0.1 only. Press Ctrl+C to stop.")
+    out(f"crosspatch control room: {url}")
+    out("It listens on 127.0.0.1 only and only reads. Press Ctrl+C to stop.")
     if args.open:
         webbrowser.open(url)
     try:
@@ -961,7 +935,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("member")
     p.add_argument("--check-only", action="store_true")
 
-    p = command("view", cmd_view, "a local web page of the threads, on 127.0.0.1 only")
+    p = command("view", cmd_view, "the control room: a read-only local page of members, threads, message states and chats, on 127.0.0.1 only")
     p.add_argument("--port", type=int, default=0, help="the port (default: any free one)")
     p.add_argument("--all", action="store_true", help="every project on this machine")
     p.add_argument("--open", action="store_true", help="open it in the browser")
