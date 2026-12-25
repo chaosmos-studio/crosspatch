@@ -70,10 +70,11 @@ class MessageStates(StateCase):
     def test_the_list_holds_what_is_in_flight_and_drops_what_is_finished(self) -> None:
         self.brief("one")
         self.brief("two")
+        self.cli_ok("read", "art", "0002", "--as", "maker")
         self.cli_ok("reply", "art", "0001", "--kind", "REPORT", "-m", "Done.", "--as", "maker")
         shown = self.cli_ok("state", "art")
         self.assertNotIn("art 0001", shown)
-        self.assertIn("art 0002 BRIEF lead -> maker: queued since", shown)
+        self.assertIn("art 0002 BRIEF lead -> maker: read since", shown)
         self.assertIn("art 0003 REPORT maker -> lead: queued since", shown)
         self.cli_ok("read", "art", "0003", "--as", "lead")
         self.assertNotIn("art 0003", self.cli_ok("state", "art"))
