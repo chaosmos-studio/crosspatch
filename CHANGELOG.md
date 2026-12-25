@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `crosspatch view` is now the control room, still read only and on 127.0.0.1: members with their tool, role and health, who leads whom, every message in flight as a line of stations with times, each thread in full, and the end of each member's own Claude Code or Codex chat. It reloads itself when anything changes.
+
 ## 0.5.0
 
 - `--urgent` on `send`, `ask` and `reply`: the message comes first in `pending` and `watch`, its notice says to read it before anything else, and it is never merged into a notice that already waits.
