@@ -19,7 +19,9 @@ from crosspatch.project import Project
 from crosspatch.registry import now_iso
 
 # A message climbs these states for each member it reaches. A later state never falls back to an earlier one.
-STATES = ("posted", "failed", "queued", "delivered", "announced", "read", "working", "done")
+STATES = ("posted", "failed", "queued", "delivered", "announced", "read", "working", "superseded", "cancelled", "done")
+# From here up nobody has to act on the message any more.
+SETTLED = "superseded"
 RANK = {state: index for index, state in enumerate(STATES)}
 WAKE_STATES = ("delivered", "queued", "failed")
 # A reply of one of these kinds says the work goes on. A reply of any other kind closes the message.
