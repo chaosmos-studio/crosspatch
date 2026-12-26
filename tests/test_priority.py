@@ -40,6 +40,14 @@ class Urgent(Case):
         printed, _ = watcher.communicate(timeout=10)
         self.assertLess(printed.index("---- 0003 URGENT BRIEF"), printed.index("---- 0001 BRIEF"))
 
+    def test_a_plain_watch_puts_the_urgent_message_first_and_marks_it(self) -> None:
+        self.brief("old work")
+        self.brief("publish now", "--urgent")
+        lines = self.cli_ok("watch", "--as", "maker", "--plain", "--timeout", "5").splitlines()
+        self.assertTrue(lines[0].startswith("== art 0002 URGENT BRIEF from lead, "))
+        self.assertEqual(lines[1], "publish now")
+        self.assertTrue(lines[2].startswith("== art 0001 BRIEF from lead, "))
+
     def test_the_file_and_the_state_carry_the_priority(self) -> None:
         self.brief("publish now", "--urgent")
         message = messages.get_message(self.project, "art", "0001")
