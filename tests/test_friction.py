@@ -95,10 +95,10 @@ class MessageTextTest(BridgeCase):
     def test_text_given_where_a_file_goes_is_refused_with_the_way_to_send_it(self) -> None:
         self.pair()
         for text in ("Paint the door blue and the frame white.", "x" * 5000):
-            code, _, err = self.cli("send", "art", "--as", "lead", "--kind", "BRIEF", text)
+            code, _, err = self.cli("send", "art", text, "--as", "lead", "--kind", "BRIEF")
             self.assertEqual(code, 64)
             self.assertIn("-m", err)
-        code, _, err = self.cli("send", "art", "--as", "lead", "--kind", "BRIEF", "missing.md")
+        code, _, err = self.cli("send", "art", "missing.md", "--as", "lead", "--kind", "BRIEF")
         self.assertEqual(code, 64)
         self.assertIn("cannot read missing.md", err)
 
@@ -106,11 +106,11 @@ class MessageTextTest(BridgeCase):
         self.pair()
         self.cli_ok("send", "art", "--as", "lead", "--kind", "BRIEF", "-m", "Paint the door.")
         first = messages.get_message(Project(self.root), "art", "1")
-        self.cli_ok("send", "art", "--as", "lead", "--kind", "BRIEF", str(first.path))
+        self.cli_ok("send", "art", str(first.path), "--as", "lead", "--kind", "BRIEF")
         self.assertEqual(messages.get_message(Project(self.root), "art", "2").body.strip(), "Paint the door.")
         note = self.root / "note.md"
         note.write_text("---\ntitle: Plan\n---\n\nKeep this header.\n", encoding="utf-8")
-        self.cli_ok("send", "art", "--as", "lead", "--kind", "BRIEF", str(note))
+        self.cli_ok("send", "art", str(note), "--as", "lead", "--kind", "BRIEF")
         self.assertIn("title: Plan", messages.get_message(Project(self.root), "art", "3").body)
 
 
