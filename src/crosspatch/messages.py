@@ -448,9 +448,13 @@ def reached(thread: Thread, message: Message) -> list[str]:
 
 def format_plain(message: Message) -> str:
     """One header line, then the body. For agents that read `watch` output."""
-    head = f"== {message.thread} {message.id} {message.kind} from {message.sender}, {message.created.replace('T', ' ')[:16]}"
+    urgent = "URGENT " if message.urgent else ""
+    head = f"== {message.thread} {message.id} {urgent}{message.kind} from {message.sender}, {message.created.replace('T', ' ')[:16]}"
     if message.reply_to:
         head += f", reply to {message.reply_to}"
+    for word, ids in (("supersedes", message.supersedes), ("cancels", message.cancels)):
+        if ids:
+            head += f", {word} {' and '.join(ids)}"
     return f"{head}\n{message.body.strip()}"
 
 
