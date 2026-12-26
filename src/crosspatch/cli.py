@@ -14,6 +14,7 @@ import time
 import tomllib
 import webbrowser
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from crosspatch import __version__, discovery, events, fsutil, hook, instructions, messages, picker, registry, viewer, wake
@@ -26,6 +27,7 @@ POLL = 2.0
 PLATFORM_ALIASES = {"claude": "claude-code", "claude-code": "claude-code", "codex": "codex", "tmux": "tmux"}
 WAKE_WORDS = {"delivered": "woken", "queued": "queued, not woken yet", "failed": "not woken"}
 STATE_LIMIT = 20
+OWED_SHOWN = 5
 REPOSITORY = "https://github.com/chaosmos-studio/crosspatch"
 
 
@@ -67,9 +69,18 @@ def _body(args: argparse.Namespace) -> str:
         return str(args.message)
     if getattr(args, "file", None) and args.file != "-":
         path = Path(args.file)
-        if not path.is_file():
+        try:
+            is_file = path.is_file()
+        except OSError:
+            is_file = False
+        if not is_file:
+            if len(args.file) > 200 or re.search(r"\s", args.file):
+                raise UsageError('that looks like the message text, not a file. Give the text with -m "...", or give a file path.')
             raise UsageError(f"cannot read {args.file}")
-        return path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
+        with contextlib.suppress(CrossError):
+            text = messages.parse(text).body  # a crosspatch message file: send what it says, not its header
+        return text
     if args.file == "-" or not sys.stdin.isatty():
         return sys.stdin.read()
     raise UsageError("give the message as a file, with -m, or on stdin")
@@ -359,8 +370,14 @@ def cmd_status(args: argparse.Namespace) -> int:
                 continue
             check = wake.get_adapter(member.wake.adapter).check(project, member)
             new = len(messages.unseen(project, listed, thread, name))
-            owes = len(messages.owed(project, listed, thread, name, agreement))
-            out(f"  {name} ({thread.role_of(name)}, {member.platform}): {new} unread, owes {owes} replies")
+            owed = messages.owed(project, listed, thread, name, agreement)
+            out(f"  {name} ({thread.role_of(name)}, {member.platform}): {new} unread, owes {len(owed)} replies")
+            for message in owed[-OWED_SHOWN:]:
+                out(f"    owes {message.id} {message.kind} from {message.sender}, {events.clock(message.created)}: {messages.first_line(message.body)}")
+            if len(owed) > OWED_SHOWN:
+                out(f"    and {len(owed) - OWED_SHOWN} older. `crosspatch pending --as {name}` lists them all.")
+            if owed:
+                out(f"    close the ones that need no reply: {_cli_prefix(project)} done {thread.name} --before <id or date> --as {name}")
             out(f"    wake {member.wake}: {'ok' if check.ok else 'not ready'}, {check.detail}")
         out()
     return 0
@@ -462,13 +479,20 @@ def cmd_watch(args: argparse.Namespace) -> int:
         found = _new_messages(project, member, args.thread)
         if found:
             for thread, new in found:
-                _print_messages(project, thread, new, member, agreement)
+                if args.plain:
+                    for message in new:
+                        out(messages.format_plain(message))
+                else:
+                    _print_messages(project, thread, new, member, agreement)
                 _announced(project, thread.name, member, new, "printed by watch")
-            out(f"Answer with: {_cli_prefix(project)} reply <thread> <id> --as {member}")
+            if not args.plain:
+                out(f"Answer with: {_cli_prefix(project)} reply <thread> <id> --as {member}")
             return 0
         if deadline is not None and time.monotonic() >= deadline:
-            out(f"No new messages for {member}.")
-            return args.exit_code_on_timeout
+            out("no new messages" if args.plain else f"No new messages for {member}.")
+            if args.exit_code_on_timeout is not None:
+                return int(args.exit_code_on_timeout)
+            return 0 if args.plain else 2
         time.sleep(POLL)
 
 
@@ -580,6 +604,26 @@ def cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
+def _older_than(limit: str) -> Callable[[messages.Message], bool]:
+    """A test for "older than `limit`": a message id (0040, that one not included) or a date (2026-12-20, or a full ISO time)."""
+    if re.fullmatch(r"\d{1,9}", limit):
+        return lambda message: message.number < int(limit)
+    try:
+        edge = datetime.fromisoformat(limit)
+    except ValueError:
+        raise UsageError(f"--before takes a message id such as 0040 or a date such as 2026-12-20 (got {limit!r})") from None
+    edge = edge.astimezone() if edge.tzinfo is None else edge
+
+    def older(message: messages.Message) -> bool:
+        try:
+            made = datetime.fromisoformat(message.created)
+        except ValueError:
+            return False
+        return (made.astimezone() if made.tzinfo is None else made) < edge
+
+    return older
+
+
 def cmd_done(args: argparse.Namespace) -> int:
     project, agreement = _context(args)
     member = resolve_self(project, agreement, args.as_member)
@@ -592,15 +636,28 @@ def cmd_done(args: argparse.Namespace) -> int:
     missing = [i for i in chosen if i not in known]
     if missing:
         raise UsageError(f"thread {args.thread!r} has no message {', '.join(missing)}")
+    waiting = messages.owed(project, listed, thread, member, agreement)
+    if args.everyone:
+        seen_ids = {m.id for m in waiting}
+        for name in thread.members:
+            waiting += [m for m in messages.owed(project, listed, thread, name, agreement) if m.id not in seen_ids]
+            seen_ids = {m.id for m in waiting}
     if args.through:
         last = int(messages.normalize_id(args.through))
-        chosen += [m.id for m in messages.owed(project, listed, thread, member, agreement) if m.number <= last]
+        chosen += [m.id for m in waiting if m.number <= last]
+    if args.before:
+        older = _older_than(args.before)
+        chosen += [m.id for m in waiting if older(m)]
+    if not chosen and (args.through or args.before):
+        out(f"Nothing waits for {'anyone' if args.everyone else member} in {args.thread} that far back.")
+        return 0
     if not chosen:
-        raise UsageError("give the message ids, or --through <id> for everything that waits for your reply up to that id")
+        raise UsageError("give the message ids, or --before <id or date> for everything older that waits for your reply")
     settled = events.done_ids(events.load(project, args.thread))
     fresh = [i for i in dict.fromkeys(chosen) if i not in settled]
     for message_id in fresh:
         events.record(project, args.thread, message_id, "done", member)
+    messages.mark_seen(project, args.thread, member, chosen)  # closing a message also stops it listing as unread for you
     out(f"Marked {len(fresh)} done in {args.thread}." if fresh else "Nothing new to mark: those are already done.")
     return 0
 
@@ -865,7 +922,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("watch", cmd_watch, "wait until a message arrives for you, print it, and exit")
     p.add_argument("thread", nargs="?")
     p.add_argument("--timeout", type=float, default=0, help="give up after this many seconds (default: never)")
-    p.add_argument("--exit-code-on-timeout", type=int, default=2)
+    p.add_argument("--exit-code-on-timeout", type=int, default=None, help="the exit code when the time runs out (default: 2, or 0 with --plain)")
+    p.add_argument("--plain", action="store_true",
+                   help="for agents: one header line per message, then its body, and nothing else. Prints 'no new messages' and exits 0 when the time runs out")
     as_option(p)
 
     p = command("pending", cmd_pending, "messages that wait for you")
@@ -889,6 +948,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("thread")
     p.add_argument("ids", nargs="*", metavar="id")
     p.add_argument("--through", metavar="ID", help="also everything that waits for your reply up to this id")
+    p.add_argument("--before", metavar="ID_OR_DATE",
+                   help="also everything that waits for your reply and is older than this id (0040) or date (2026-12-20)")
+    p.add_argument("--everyone", action="store_true", help="with --before or --through: what waits for any member of the thread, not only for you")
     as_option(p)
 
     p = command("log", cmd_log, "print a whole thread, oldest first")

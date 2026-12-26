@@ -212,6 +212,20 @@ def default_address(thread: Thread, sender: str, agreement: Agreement) -> str:
     return "all"
 
 
+def others(thread: Thread, address: str, sender: str) -> list[str]:
+    """The members an address reaches, never the sender."""
+    return [m for m in thread.resolve(address, sender) if m != sender]
+
+
+def first_line(body: str, limit: int = 90) -> str:
+    """The first line of a message that says something, without markdown marks, cut at a word."""
+    for line in body.splitlines():
+        text = re.sub(r"\s+", " ", re.sub(r"[#*`>_]+", "", line)).strip()
+        if text and text != "---":
+            return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+    return ""
+
+
 def send(
     project: Project,
     agreement: Agreement,
@@ -241,8 +255,15 @@ def send(
     if reply_to:
         original = get_message(project, thread_name, reply_to)
     address = to or (original.sender if original else default_address(thread, sender, agreement))
-    reached = thread.resolve(address, sender)
+    if original and not to and original.sender == sender:
+        # A reply to your own message continues it: it goes to whoever the first one went to.
+        address = original.to if others(thread, original.to, sender) else default_address(thread, sender, agreement)
+    reached = others(thread, address, sender)
     if not reached:
+        rest = [m for m in thread.members if m != sender]
+        if address == sender or thread.resolve(address, sender) == [sender]:
+            hint = f"crosspatch send {thread_name} --as {sender} --kind {kind_spec.name} --to {rest[0] if rest else '<member>'} -m \"...\""
+            raise UsageError(f"that would send the message to {sender}, who is sending it. Name who it is for: {hint}")
         raise UsageError(f"--to {address!r} reaches nobody in {thread_name!r}. Use a member, a role or 'all'.")
     if agreement.secret_check:
         findings = secretcheck.scan(body, "message", agreement.extra_patterns, agreement.allow_patterns)
@@ -333,7 +354,15 @@ def owed(project: Project, messages: list[Message], thread: Thread, member: str,
 
 
 def reached(thread: Thread, message: Message) -> list[str]:
-    return thread.resolve(message.to, message.sender)
+    return others(thread, message.to, message.sender)
+
+
+def format_plain(message: Message) -> str:
+    """One header line, then the body. For agents that read `watch` output."""
+    head = f"== {message.thread} {message.id} {message.kind} from {message.sender}, {message.created.replace('T', ' ')[:16]}"
+    if message.reply_to:
+        head += f", reply to {message.reply_to}"
+    return f"{head}\n{message.body.strip()}"
 
 
 def steps_for(

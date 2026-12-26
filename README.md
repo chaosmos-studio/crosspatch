@@ -18,9 +18,9 @@ crosspatch is the agreement on top of the pipe:
 crosspatch needs Python 3.11 or newer, on Linux or macOS, and nothing else.
 
 ```sh
-pipx install git+https://github.com/chaosmos-studio/crosspatch@v0.4.1
+pipx install git+https://github.com/chaosmos-studio/crosspatch@v0.4.2
 # or
-uv tool install git+https://github.com/chaosmos-studio/crosspatch@v0.4.1
+uv tool install git+https://github.com/chaosmos-studio/crosspatch@v0.4.2
 ```
 
 ## Supported agents
@@ -155,8 +155,11 @@ Talking:
 - `crosspatch send <thread> --kind <KIND> [--to <member or role>] [--attach <path>] [<file> | -m <text>]`
 - `crosspatch ask ...` sends, then waits for the reply, nine minutes by default.
   If none comes, it prints the `wait` command that keeps waiting.
-- `crosspatch reply <thread> <id> [<file> | -m <text>]`
+- `crosspatch reply <thread> <id> [<file> | -m <text>]` answers the sender of `<id>`.
+  A reply to your own message goes to whoever that message went to, and no message is ever delivered to its own sender.
 - `crosspatch wait <thread> <id>`, `crosspatch watch [<thread>]`, `crosspatch pending`, `crosspatch read <thread> <id>`, `crosspatch log <thread>`
+- `crosspatch watch --plain` is the form for agents: one header line per message (`== <thread> <id> <KIND> from <member>, <time>`), then its body, and nothing else.
+  When `--timeout` runs out it prints `no new messages` and exits 0.
 
 - `crosspatch state [<thread> [<id>]]` shows what happened to each message, and `crosspatch done <thread> <id>` settles one.
 
@@ -183,7 +186,12 @@ crosspatch state art 0007        # one message, every step and its time
 crosspatch state art --json      # the same for a program
 crosspatch done art 0007         # this one needs no reply
 crosspatch done art --through 0040   # nor does anything that waits for me up to 0040
+crosspatch done art --before 0040    # everything older than 0040 that waits for me
+crosspatch done art --before 2026-12-20 --everyone   # everything older than that day, whoever it waits for
 ```
+
+`crosspatch status` lists what each member owes: the id, the kind, the sender and the first line.
+Only kinds with `expects_reply = true` in `bridge.toml` are ever owed, so a REPORT or a REPLY is not.
 
 `send` and `reply` say the same thing in a word for each member: `woken`, `queued, not woken yet` or `not woken`.
 The steps are kept in `.crosspatch/state/events/<thread>.jsonl`, one line each, and a message never depends on that file.

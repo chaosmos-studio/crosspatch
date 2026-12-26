@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- A reply to your own message goes to whoever that message went to. No message is delivered to its own sender, and `--to <yourself>` is refused with the command to use.
+- `crosspatch status` lists what each member owes: the id, the kind, the sender and the first line.
+- `crosspatch done <thread> --before <id or date>` closes every older message that waits for your reply, and `--everyone` includes what waits for the other members. A message you close also stops listing as unread for you.
+- `crosspatch watch --plain` prints one header line per message and its body, nothing else. When the time runs out it prints `no new messages` and exits 0.
+- Message text given where a file goes is refused with a pointer to `-m`, not a crash on long text.
+- Sending a crosspatch message file sends its body, without its front matter.
+
 ## 0.4.1
 
 - A seen mark set by a version before 0.4.0, such as a watcher still running during the update, shows as announced, not read.
